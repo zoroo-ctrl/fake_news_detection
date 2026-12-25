@@ -1,0 +1,296 @@
+"""Evidence-assisted verdict engine (Sec. 6.3).
+
+Step 1 - Contextual cross-matching: every retrieved snippet is compared with the claim
+         (TF-IDF cosine similarity + key-term coverage) and classified as
+         Supports / Contradicts / Related / Not relevant.
+Step 2 - Final status generation for each claim:
+         * evidence supports the claim AND the style model is confident  -> Verified Real
+         * evidence contradicts the claim                                -> Verified Fake
+         * evidence missing, conflicting, or style-model confidence low  -> Uncertain
+Step 3 - Aggregation of all claims into one overall verdict.
+"""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+
+from sklearn.feature_extraction.text import TfidfVectorizer
+from sklearn.metrics.pairwise import cosine_similarity
+
+from .claims import Claim, split_sentences
+from .classifier import MLResult
+from .config import (STANCE_CONTRADICTS, STANCE_IRRELEVANT, STANCE_RELATED, STANCE_SUPPORTS, VERDICT_FAKE,
+                     VERDICT_REAL, VERDICT_UNCERTAIN, Settings)
+from .preprocessing import keywords, stem
+from .retrieval import Evidence
+
+# ------------------------------------------------------------------ lexicons
+NEG_CUES = {"not", "no", "never", "none", "cannot", "neither", "nor", "hardly", "denied", "denies",
+            "deny", "refuted", "refutes", "disputed", "without"}
+# Strong cues are reliable even on ordinary web pages (when they sit next to the claim's key terms);
+# weak cues ("false", "fake", "myth" ...) are ambiguous and only trusted from fact-checking sites.
+DEBUNK_STRONG_RE = re.compile(
+    r"\b(debunk\w*|hoax(?:es)?|no evidence|not true|baseless|fabricated|conspiracy theor\w*|unfounded|"
+    r"untrue|misleading|pants on fire|no basis|misattributed|discredited|no scientific evidence)\b", re.I)
+DEBUNK_WEAK_RE = re.compile(
+    r"\b(false|fake|myth|incorrect|satire|satirical|manipulated|misinformation|disinformation)\b", re.I)
+DEBUNK_PROXIMITY = 10   # words between a strong cue and the nearest claim key term
+
+_ANTONYM_GROUPS_RAW = [
+    ({"rise", "rises", "rose", "risen", "rising", "increase", "increased", "grow", "grew", "gain", "gained",
+      "up", "higher", "jump", "jumped", "surge", "surged", "climb", "climbed"},
+     {"fall", "fell", "fallen", "falling", "decrease", "decreased", "drop", "dropped", "decline", "declined",
+      "down", "lower", "plunge", "plunged", "shrink", "shrank", "slump", "slumped"}),
+    ({"win", "won", "victory", "victorious", "beat"}, {"lose", "lost", "defeat", "defeated"}),
+    ({"alive", "survive", "survived", "living"}, {"dead", "died", "death", "killed"}),
+    ({"approve", "approved", "pass", "passed", "accept", "accepted", "adopt", "adopted"},
+     {"reject", "rejected", "fail", "failed", "veto", "vetoed", "refuse", "refused"}),
+    ({"ban", "banned", "prohibit", "prohibited"}, {"allow", "allowed", "permit", "permitted"}),
+    ({"confirm", "confirmed", "true"}, {"deny", "denied", "false"}),
+    ({"open", "opened"}, {"close", "closed", "shut"}),
+    ({"safe", "harmless"}, {"dangerous", "deadly", "harmful"}),
+    ({"legal", "lawful"}, {"illegal", "unlawful"}),
+    ({"cause", "causes", "caused"}, {"prevent", "prevents", "prevented"}),
+]
+ANTONYM_GROUPS = [({stem(w) for w in a}, {stem(w) for w in b}) for a, b in _ANTONYM_GROUPS_RAW]
+
+_NUM_RE = re.compile(r"\d+(?:\.\d+)?")
+
+
+# ------------------------------------------------------------------ data model
+@dataclass
+class EvidenceAssessment:
+    evidence: Evidence
+    relevance: float
+    stance: str
+    strength: float = 0.0          # contradiction strength (0 for other stances)
+    matched_text: str = ""         # the sentence that decided the stance
+    note: str = ""                 # short human-readable justification
+
+    @property
+    def weight(self) -> float:
+        return self.relevance * self.evidence.credibility
+
+
+@dataclass
+class ClaimVerdict:
+    claim: Claim
+    verdict: str
+    support_score: float
+    contradict_score: float
+    reason: str
+    assessments: list[EvidenceAssessment] = field(default_factory=list)
+    queries: list[str] = field(default_factory=list)
+
+
+# ------------------------------------------------------------------ cross-matching helpers
+def _numbers(text: str) -> set[str]:
+    return set(_NUM_RE.findall(re.sub(r"(?<=\d),(?=\d)", "", text)))
+
+
+def _words(text: str) -> list[str]:
+    return re.findall(r"[a-z0-9]+(?:'[a-z]+)?", text.lower())
+
+
+def _has_negation(tokens: list[str]) -> bool:
+    return any(t in NEG_CUES or t.endswith("n't") for t in tokens)
+
+
+def _negation_before_keyterm(tokens: list[str], claim_stems: set[str], window: int = 3) -> bool:
+    """True if a negation word directly precedes (within *window* words) a key term of the claim."""
+    for n, t in enumerate(tokens):
+        if t in NEG_CUES or t.endswith("n't"):
+            if any(stem(x) in claim_stems for x in tokens[n + 1: n + 1 + window]):
+                return True
+    return False
+
+
+def _strong_cues_near_keyterms(cand_text: str, claim_stems: set[str]) -> set[str]:
+    """Strong debunking words that appear close to a key term of the claim."""
+    words = _words(cand_text)
+    key_pos = [i for i, w in enumerate(words) if stem(w) in claim_stems]
+    found = set()
+    for m in DEBUNK_STRONG_RE.finditer(cand_text.lower()):
+        pos = len(_words(cand_text.lower()[: m.start()]))
+        if any(abs(pos - k) <= DEBUNK_PROXIMITY for k in key_pos):
+            found.add(m.group(0).lower())
+    return found
+
+
+def _candidate_scores(claim_text: str, candidates: list[str]) -> list[tuple[float, float]]:
+    """Return (relevance, coverage) per candidate. relevance = 0.5*cosine + 0.5*coverage."""
+    claim_kw = keywords(claim_text)
+    claim_set = set(claim_kw)
+    if not claim_set or not candidates:
+        return [(0.0, 0.0)] * len(candidates)
+    try:
+        vec = TfidfVectorizer(analyzer=keywords, sublinear_tf=True)
+        mat = vec.fit_transform([claim_text] + candidates)
+        cos = cosine_similarity(mat[0], mat[1:])[0]
+    except ValueError:      # empty vocabulary
+        cos = [0.0] * len(candidates)
+    out = []
+    for cand, c in zip(candidates, cos):
+        coverage = len(claim_set & set(keywords(cand))) / len(claim_set)
+        out.append((0.5 * float(c) + 0.5 * coverage, coverage))
+    return out
+
+
+def _contradiction_signals(claim_text: str, cand_text: str, coverage: float, relevance: float,
+                           fact_check: bool, single_sentence: bool = True) -> list[tuple[float, str]]:
+    """List of (strength, explanation) for every contradiction cue found in a candidate sentence."""
+    signals: list[tuple[float, str]] = []
+    claim_words, cand_words = _words(claim_text), _words(cand_text)
+    claim_stems = {stem(w) for w in claim_words}
+    cand_stems = {stem(w) for w in cand_words}
+
+    # (1) explicit debunking vocabulary that the claim itself does not use
+    claim_cues = {m.group(0).lower() for m in DEBUNK_STRONG_RE.finditer(claim_text)} | \
+                 {m.group(0).lower() for m in DEBUNK_WEAK_RE.finditer(claim_text)}
+    if fact_check:
+        cues = {m.group(0).lower() for m in DEBUNK_STRONG_RE.finditer(cand_text)} | \
+               {m.group(0).lower() for m in DEBUNK_WEAK_RE.finditer(cand_text)}
+        cues -= claim_cues
+        if cues and coverage >= 0.4:
+            signals.append((1.0, f"fact-checkers call it false ({', '.join(sorted(cues)[:3])})"))
+    else:
+        cues = _strong_cues_near_keyterms(cand_text, claim_stems) - claim_cues
+        if cues and coverage >= 0.4:
+            signals.append((0.8, f"debunking language ({', '.join(sorted(cues)[:3])})"))
+
+    # (2) polarity mismatch (single sentences only; a negation must precede a key term)
+    claim_neg = _has_negation(claim_words)
+    neg_before = _negation_before_keyterm(cand_words, claim_stems)
+    if single_sentence:
+        if not claim_neg and neg_before and coverage >= 0.6:
+            signals.append((0.7, "the source negates the statement"))
+        elif claim_neg and not neg_before and coverage >= 0.8 and relevance >= 0.65:
+            signals.append((0.6, "the source affirms what the claim denies"))
+
+    # (3) antonym mismatch (rose vs fell, won vs lost, approved vs rejected ...)
+    for a, b in ANTONYM_GROUPS:
+        for x, y in ((a, b), (b, a)):
+            if claim_stems & x and cand_stems & y and not (cand_stems & x) and coverage >= 0.4:
+                signals.append((0.6, f"opposite wording ('{sorted(claim_stems & x)[0]}' vs '{sorted(cand_stems & y)[0]}')"))
+                break
+
+    # (4) numeric mismatch
+    cn, sn = _numbers(claim_text), _numbers(cand_text)
+    if cn and sn and not (cn & sn):
+        non_num_claim = {k for k in keywords(claim_text) if not k.replace(".", "").isdigit()}
+        non_num_cand = set(keywords(cand_text))
+        if non_num_claim and len(non_num_claim & non_num_cand) / len(non_num_claim) >= 0.6:
+            signals.append((0.5, f"different figures (claim: {sorted(cn)[0]}, source: {sorted(sn)[0]})"))
+    return signals
+
+
+# ------------------------------------------------------------------ step 1: evidence assessment
+def assess_evidence(claim_text: str, ev: Evidence, settings: Settings) -> EvidenceAssessment:
+    """Compare one evidence snippet with the claim."""
+    sentences = split_sentences(ev.snippet) or ([ev.snippet] if ev.snippet else [])
+    candidates: list[str] = []
+    multi: set[int] = set()                            # indices of multi-sentence candidates
+    if ev.title:
+        candidates.append(ev.title)
+    candidates.extend(sentences)
+    if len(sentences) > 1:
+        multi.add(len(candidates))
+        candidates.append(" ".join(sentences[:3]))     # allow context spanning neighbouring sentences
+    if not candidates:
+        return EvidenceAssessment(ev, 0.0, STANCE_IRRELEVANT, note="empty snippet")
+
+    scores = _candidate_scores(claim_text, candidates)
+    best_i = max(range(len(candidates)), key=lambda i: scores[i][0])
+    best_rel, _ = scores[best_i]
+
+    best_contra: tuple[float, str, int] | None = None
+    for i, (cand, (rel, cov)) in enumerate(zip(candidates, scores)):
+        if rel < settings.min_relevance:
+            continue
+        is_title = ev.title and i == 0
+        for strength, why in _contradiction_signals(claim_text, cand, cov, rel, ev.is_fact_check,
+                                                     single_sentence=i not in multi):
+            if is_title and ev.is_fact_check:
+                strength = min(1.0, strength + 0.1)
+            if best_contra is None or strength > best_contra[0]:
+                best_contra = (strength, why, i)
+
+    if best_rel < settings.min_relevance:
+        return EvidenceAssessment(ev, best_rel, STANCE_IRRELEVANT, matched_text=candidates[best_i],
+                                  note="little overlap with the claim")
+    if best_contra:
+        strength, why, i = best_contra
+        return EvidenceAssessment(ev, scores[i][0], STANCE_CONTRADICTS, strength=strength,
+                                  matched_text=candidates[i], note=why)
+    if best_rel >= settings.support_relevance:
+        return EvidenceAssessment(ev, best_rel, STANCE_SUPPORTS, matched_text=candidates[best_i],
+                                  note="key terms of the claim appear together in the source")
+    return EvidenceAssessment(ev, best_rel, STANCE_RELATED, matched_text=candidates[best_i],
+                              note="topically related but does not confirm the claim")
+
+
+# ------------------------------------------------------------------ step 2: per-claim decision
+def decide_claim(claim: Claim, assessments: list[EvidenceAssessment], ml: MLResult, settings: Settings,
+                 queries: list[str] | None = None, retrieval_failed: bool = False) -> ClaimVerdict:
+    support = sum(a.weight for a in assessments if a.stance == STANCE_SUPPORTS)
+    contradict = sum(a.weight * a.strength for a in assessments if a.stance == STANCE_CONTRADICTS)
+    n_sup = sum(a.stance == STANCE_SUPPORTS for a in assessments)
+    n_con = sum(a.stance == STANCE_CONTRADICTS for a in assessments)
+    total = support + contradict
+
+    def done(verdict: str, reason: str) -> ClaimVerdict:
+        return ClaimVerdict(claim, verdict, round(support, 3), round(contradict, 3), reason,
+                            assessments, queries or [])
+
+    if retrieval_failed and not assessments:
+        return done(VERDICT_UNCERTAIN, "The web search could not be completed, so this claim could not be "
+                                       "checked against any evidence.")
+    if not assessments or total < 0.30:
+        return done(VERDICT_UNCERTAIN, "No relevant web evidence was found for this claim (it may be very "
+                                       "recent, very local, or phrased in an unusual way).")
+
+    # Evidence contradicts the claim -> Verified Fake
+    if contradict >= settings.contradict_min and contradict >= 2.0 * support:
+        best = max((a for a in assessments if a.stance == STANCE_CONTRADICTS), key=lambda a: a.weight * a.strength)
+        return done(VERDICT_FAKE,
+                    f"{n_con} source(s) contradict the claim, e.g. {best.evidence.domain}: {best.note}.")
+
+    # Evidence supports the claim
+    if support >= settings.support_min and support >= 3.0 * contradict:
+        ml_ok = (not ml.uncertain) and ml.label == "Real"
+        strong = support >= settings.override_support and contradict == 0
+        if ml_ok or (not settings.strict_mode and strong):
+            how = "" if ml_ok else " (strong evidence outweighed the writing-style score)"
+            return done(VERDICT_REAL,
+                        f"{n_sup} relevant source(s) support the claim and no source contradicts it{how}.")
+        if ml.uncertain:
+            why = f"the writing-style model was not confident (only {ml.confidence:.0%}, below the {ml.tau:.0%} threshold)"
+        else:
+            why = f"the writing style looks {ml.label.lower()} ({ml.confidence:.0%} confidence)"
+        return done(VERDICT_UNCERTAIN,
+                    f"{n_sup} source(s) support the claim, but {why}, so it is left Uncertain.")
+
+    if support > 0 and contradict > 0:
+        return done(VERDICT_UNCERTAIN,
+                    f"The evidence is conflicting: {n_sup} source(s) support and {n_con} contradict the claim.")
+    return done(VERDICT_UNCERTAIN, "The retrieved sources are related to the topic but do not clearly "
+                                   "confirm or refute the claim.")
+
+
+# ------------------------------------------------------------------ step 3: overall verdict
+def aggregate_verdicts(claims: list[ClaimVerdict]) -> tuple[str, str]:
+    """Combine claim-level verdicts (worst case wins: Fake > Uncertain > Real)."""
+    if not claims:
+        return (VERDICT_UNCERTAIN,
+                "No verifiable factual claim could be isolated from the text (it may be opinion, a question or "
+                "too vague), so only the writing-style signal is available and no factual verdict is given.")
+    n = len(claims)
+    fake = [c for c in claims if c.verdict == VERDICT_FAKE]
+    real = [c for c in claims if c.verdict == VERDICT_REAL]
+    if fake:
+        return VERDICT_FAKE, f"{len(fake)} of {n} extracted claim(s) are contradicted by web evidence."
+    if len(real) == n:
+        return VERDICT_REAL, f"All {n} extracted claim(s) are supported by web evidence."
+    return (VERDICT_UNCERTAIN,
+            f"{len(real)} of {n} extracted claim(s) could be verified; the rest are unresolved "
+            f"(missing, conflicting or low-confidence evidence).")
