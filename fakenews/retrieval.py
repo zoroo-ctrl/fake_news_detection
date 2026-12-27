@@ -168,10 +168,17 @@ class DuckDuckGoProvider:
             ddgs = DDGS(timeout=timeout)
         except TypeError:
             ddgs = DDGS()
-        for r in ddgs.text(query, max_results=n) or []:
-            ev = _make(r.get("title", ""), r.get("href") or r.get("url", ""), r.get("body", ""), self.name)
-            if ev:
-                out.append(ev)
+
+        # A failed web search must not stop the news search.
+        error = None
+        try:
+            for r in ddgs.text(query, max_results=n) or []:
+                ev = _make(r.get("title", ""), r.get("href") or r.get("url", ""), r.get("body", ""), self.name)
+                if ev:
+                    out.append(ev)
+        except Exception as exc:
+            error = exc
+
         if self.include_news:
             try:
                 for r in ddgs.news(query, max_results=max(2, n // 2)) or []:
@@ -181,6 +188,9 @@ class DuckDuckGoProvider:
                         out.append(ev)
             except Exception:
                 pass  # news endpoint is optional
+
+        if error and not out:
+            raise error  # nothing found at all: let the caller show a warning
         return out
 
 
