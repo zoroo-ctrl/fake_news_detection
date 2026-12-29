@@ -56,14 +56,13 @@ Wire-service datelines like `(Reuters) -` are stripped because they leak the lab
 
 ### Verdict rules (Section 6.3)
 
-* Evidence **supports** the claim **and** the style model is confident (≥ τ, label *Real*) → **Verified Real**
+* Evidence clearly **supports** the claim → **Verified Real**
 * Evidence **contradicts** the claim → **Verified Fake**
-* Evidence missing, conflicting, search failed, or style confidence low → **Uncertain**
+* Evidence missing, weak or conflicting → **Uncertain**
 * Overall verdict over several claims: any Fake → Fake; all Real → Real; otherwise Uncertain.
 
-*Strict mode* (sidebar, on by default) follows the paper literally. Turning it off lets very strong,
-uncontradicted evidence override a low-confidence style score - useful for true stories that are
-written in an unusual style (problem 3.1 in the document).
+The writing-style score is only a warning by default. *Strict mode* (off by default) restores the rule that
+Verified Real also needs a confident style score.
 
 ### Database notes
 The four tables and columns follow the ERD. Additions: `analysis_request.overall_verdict`,

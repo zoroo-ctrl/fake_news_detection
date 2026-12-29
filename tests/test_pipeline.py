@@ -14,6 +14,7 @@ from fakenews.claims import extract_claims
 from fakenews.config import Settings, VERDICT_FAKE, VERDICT_REAL, VERDICT_UNCERTAIN
 from fakenews.pipeline import analyze
 from fakenews.preprocessing import InputValidationError, normalize_text, validate_input
+from fakenews.verdict import decide_claim
 from fakenews.retrieval import Evidence, RetrievalResult, credibility_of
 
 
@@ -133,7 +134,7 @@ def test_uncertain_when_ml_low_confidence_even_if_evidence_supports(clf):
     assert strict.ml.uncertain
     assert strict.overall_verdict == VERDICT_UNCERTAIN
     assert "not confident" in strict.claims[0].reason
-    relaxed = run(text, clf, evid, strict_mode=False, override_support=1.0)
+    relaxed = run(text, clf, evid)
     assert relaxed.overall_verdict == VERDICT_REAL
 
 
@@ -207,3 +208,33 @@ def test_debunk_from_regular_sites_needs_corroboration_and_negated_true_claim(cl
         ev("CDC", "https://www.cdc.gov/b", "Vaccines do not cause autism, according to research reviewed by officials."),
     ])
     assert all(a.stance == "Supports" for a in neg.claims[0].assessments)
+
+
+# ----------------------------------------------------------------------------- evidence-first fusion
+def test_bad_grammar_well_supported_claim_is_real_in_both_modes(clf):
+    text = "is obama was former president of united states of america"
+    evid = [ev("Barack Obama", f"https://{site}/obama",
+               "Barack Obama is a former president of the United States of America.")
+            for site in ("en.wikipedia.org", "www.britannica.com", "www.bbc.com")]
+    for strict in (False, True):
+        r = run(text, clf, evid, strict_mode=strict)
+        assert not r.ml.assessable and r.ml.display_label == "Not assessed"
+        assert r.overall_verdict == VERDICT_REAL
+
+
+def test_contradicted_claim_in_formal_news_style_is_fake(clf):
+    text = "Officials said on Tuesday that the moon landing was staged in a film studio."
+    assert run(text, clf, FAKE_EVIDENCE).overall_verdict == VERDICT_FAKE
+
+
+def test_weak_evidence_stays_uncertain(clf):
+    weak = [ev("Report", "https://random-blog.example/a", REAL_TEXT)]
+    assert run(REAL_TEXT, clf, weak).overall_verdict == VERDICT_UNCERTAIN
+
+
+def test_fake_style_does_not_veto_strong_evidence(clf):
+    claim = extract_claims(REAL_TEXT)[0]
+    found = run(REAL_TEXT, clf, REAL_EVIDENCE).claims[0].assessments
+    fake_style = MLResult(label="Fake", p_real=0.01, confidence=0.99, tau=0.65, uncertain=False)
+    assert decide_claim(claim, found, fake_style, Settings()).verdict == VERDICT_REAL
+    assert decide_claim(claim, found, fake_style, Settings(strict_mode=True)).verdict == VERDICT_UNCERTAIN

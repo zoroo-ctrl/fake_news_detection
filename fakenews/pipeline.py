@@ -13,7 +13,7 @@ from . import database
 from .claims import extract_claims
 from .classifier import MLResult, StyleClassifier
 from .config import DB_PATH, Settings, VERDICT_UNCERTAIN
-from .preprocessing import style_indicators, validate_input
+from .preprocessing import style_indicators, style_is_assessable, validate_input
 from .retrieval import RetrievalResult, retrieve_evidence
 from .verdict import ClaimVerdict, aggregate_verdicts, assess_evidence, decide_claim
 
@@ -44,6 +44,7 @@ def analyze(text: str, classifier: StyleClassifier, settings: Settings | None = 
 
     say("Scoring writing style…")
     ml = classifier.predict(cleaned, tau=settings.tau)
+    ml.assessable = style_is_assessable(cleaned, settings.min_style_words)
     style = style_indicators(cleaned)
 
     say("Isolating factual claims…")

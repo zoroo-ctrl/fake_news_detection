@@ -142,17 +142,23 @@ def render_result(res: AnalysisResult) -> None:
         f"<div class='why'>{esc(res.overall_reason)}</div></div>", unsafe_allow_html=True)
     for w in res.warnings:
         st.warning(w, icon="⚠️")
+    if res.ml.assessable and not res.ml.uncertain and res.ml.label == "Fake":
+        support_note = ", but web evidence supports this claim" if res.overall_verdict == VERDICT_REAL else ""
+        st.warning(f"Note: phrasing resembles clickbait or informal style{support_note}.", icon="✍️")
 
     left, right = st.columns([1, 1])
     with left:
-        st.plotly_chart(gauge(res.ml), width="stretch")
+        if res.ml.assessable:
+            st.plotly_chart(gauge(res.ml), width="stretch")
+        else:
+            st.info("Writing style not assessed: the input is too short or phrased like a question.")
     with right:
-        st.subheader("Writing-style engine")
+        st.subheader("Writing-style signal (secondary)")
         m1, m2, m3 = st.columns(3)
         m1.metric("Style label", res.ml.display_label)
-        m2.metric("Confidence", f"{res.ml.confidence:.0%}")
+        m2.metric("Confidence", f"{res.ml.confidence:.0%}" if res.ml.assessable else "–")
         m3.metric("Threshold τ", f"{res.ml.tau:.2f}")
-        if res.ml.uncertain:
+        if res.ml.assessable and res.ml.uncertain:
             st.info(f"Confidence is below τ, so the style model does not commit to Real or Fake "
                     f"(closest class: {res.ml.label}).")
         st.markdown("**Words pushing towards Real:** " + term_chips(res.ml.top_real_terms, "#14532d", "#bbf7d0"),
@@ -199,9 +205,10 @@ with st.sidebar:
     deep_parse = st.toggle("Deep snippet parsing", value=True,
                            help="Download each result page and extract the paragraph that best matches the claim "
                                 "(slower, but more precise evidence).")
-    strict_mode = st.toggle("Strict mode (paper rules)", value=True,
-                            help="ON: “Verified Real” also requires a confident style score. "
-                                 "OFF: very strong, uncontradicted evidence may override a low-confidence style score.")
+    strict_mode = st.toggle("Strict mode (paper rules)", value=False,
+                            help="OFF (default, evidence-first): web evidence decides the verdict; writing style "
+                                 "is only a warning. ON: “Verified Real” also requires a confident “Real” style "
+                                 "score (skipped for short or question-shaped input).")
     st.divider()
     clf = get_classifier()
     with st.expander("Model information"):
@@ -305,9 +312,9 @@ with tab_about:
 3. **Claim isolation** – the core subject-predicate factual assertions are extracted from the text.
 4. **Web evidence retrieval** – each claim is sent as a query to Wikipedia and DuckDuckGo (web + news + a fact-check query); result pages can be parsed for the most relevant paragraph.
 5. **Evidence-assisted verdict** – each snippet is cross-matched with the claim (TF-IDF cosine + key-term coverage, plus contradiction cues: debunking language, negation, opposite wording, mismatched figures), then:
-   - evidence supports the claim **and** the style model is confident → **Verified Real**
+   - evidence clearly supports the claim → **Verified Real** (Strict mode also needs a confident style score)
    - evidence contradicts the claim → **Verified Fake**
-   - evidence missing, conflicting, or style confidence low → **Uncertain**
+   - evidence missing, weak or conflicting → **Uncertain**
 6. **Logging** – every analysis, claim and evidence snippet is stored in a local SQLite database (`data/analysis_history.db`).
 
 ### Limitations

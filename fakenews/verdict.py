@@ -4,9 +4,10 @@ Step 1 - Contextual cross-matching: every retrieved snippet is compared with the
          (TF-IDF cosine similarity + key-term coverage) and classified as
          Supports / Contradicts / Related / Not relevant.
 Step 2 - Final status generation for each claim:
-         * evidence supports the claim AND the style model is confident  -> Verified Real
+         * evidence clearly supports the claim                           -> Verified Real
+           (Strict mode also needs a confident "Real" style score)
          * evidence contradicts the claim                                -> Verified Fake
-         * evidence missing, conflicting, or style-model confidence low  -> Uncertain
+         * evidence missing, weak or conflicting                         -> Uncertain
 Step 3 - Aggregation of all claims into one overall verdict.
 """
 from __future__ import annotations
@@ -242,12 +243,17 @@ def decide_claim(claim: Claim, assessments: list[EvidenceAssessment], ml: MLResu
         return ClaimVerdict(claim, verdict, round(support, 3), round(contradict, 3), reason,
                             assessments, queries or [])
 
+    # Secondary signal only: added to unresolved verdicts, never turns evidence into Real or Fake
+    looks_fake = ml.assessable and not ml.uncertain and ml.label == "Fake"
+    caution = " The writing style also resembles fake or clickbait text, so treat it with caution." \
+        if looks_fake else ""
+
     if retrieval_failed and not assessments:
         return done(VERDICT_UNCERTAIN, "The web search could not be completed, so this claim could not be "
-                                       "checked against any evidence.")
+                                       "checked against any evidence." + caution)
     if not assessments or total < 0.30:
         return done(VERDICT_UNCERTAIN, "No relevant web evidence was found for this claim (it may be very "
-                                       "recent, very local, or phrased in an unusual way).")
+                                       "recent, very local, or phrased in an unusual way)." + caution)
 
     # Evidence contradicts the claim -> Verified Fake
     if contradict >= settings.contradict_min and contradict >= 2.0 * support:
@@ -257,24 +263,20 @@ def decide_claim(claim: Claim, assessments: list[EvidenceAssessment], ml: MLResu
 
     # Evidence supports the claim
     if support >= settings.support_min and support >= 3.0 * contradict:
-        ml_ok = (not ml.uncertain) and ml.label == "Real"
-        strong = support >= settings.override_support and contradict == 0
-        if ml_ok or (not settings.strict_mode and strong):
-            how = "" if ml_ok else " (strong evidence outweighed the writing-style score)"
-            return done(VERDICT_REAL,
-                        f"{n_sup} relevant source(s) support the claim and no source contradicts it{how}.")
-        if ml.uncertain:
-            why = f"the writing-style model was not confident (only {ml.confidence:.0%}, below the {ml.tau:.0%} threshold)"
-        else:
-            why = f"the writing style looks {ml.label.lower()} ({ml.confidence:.0%} confidence)"
+        found = f"{n_sup} relevant source(s) support the claim"
+        found += " and no source contradicts it" if contradict == 0 else ", clearly outweighing the contradiction"
+        style_ok = not ml.assessable or (not ml.uncertain and ml.label == "Real")
+        if not settings.strict_mode or style_ok:
+            return done(VERDICT_REAL, found + ".")
+        why = "was not confident" if ml.uncertain else "looks fake"
         return done(VERDICT_UNCERTAIN,
-                    f"{n_sup} source(s) support the claim, but {why}, so it is left Uncertain.")
+                    f"{found}, but Strict mode is on and the writing-style model {why}, so it is left Uncertain.")
 
     if support > 0 and contradict > 0:
         return done(VERDICT_UNCERTAIN,
-                    f"The evidence is conflicting: {n_sup} source(s) support and {n_con} contradict the claim.")
+                    f"The evidence is conflicting: {n_sup} source(s) support and {n_con} contradict the claim." + caution)
     return done(VERDICT_UNCERTAIN, "The retrieved sources are related to the topic but do not clearly "
-                                   "confirm or refute the claim.")
+                                   "confirm or refute the claim." + caution)
 
 
 # ------------------------------------------------------------------ step 3: overall verdict

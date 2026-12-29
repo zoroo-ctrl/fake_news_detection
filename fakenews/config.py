@@ -40,7 +40,7 @@ class Settings:
     support_relevance: float = 0.50  # at/above this a non-contradicting snippet "supports"
 
     # Verdict engine
-    strict_mode: bool = True         # follow the paper: Verified Real needs a confident style score too
+    strict_mode: bool = False        # False = evidence-first; True = Verified Real also needs the style score
+    min_style_words: int = 8         # shorter inputs are too small to judge writing style
     support_min: float = 0.80        # weighted support needed for a supported claim
     contradict_min: float = 0.40     # weighted contradiction needed for Verified Fake
-    override_support: float = 1.60   # non-strict mode: support strong enough to override style score

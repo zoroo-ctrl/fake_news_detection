@@ -111,6 +111,18 @@ def keywords(text: str) -> list[str]:
     return out
 
 
+QUESTION_STARTS = {"is", "are", "am", "was", "were", "do", "does", "did", "can", "could", "will", "would",
+                   "has", "have", "had", "who", "what", "when", "where", "why", "how"}
+
+
+def style_is_assessable(text: str, min_words: int) -> bool:
+    """False for short fragments and question-shaped input, where the style score is just noise."""
+    words = re.findall(r"[A-Za-z0-9']+", text.lower())
+    if len(words) < min_words:
+        return False
+    return words[0] not in QUESTION_STARTS and not text.rstrip().endswith("?")
+
+
 # --------------------------------------------------------------------------- style indicators
 CLICKBAIT_PHRASES = (
     "you won't believe", "shocking", "exposed", "they don't want you to know",

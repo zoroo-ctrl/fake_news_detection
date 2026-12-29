@@ -29,9 +29,12 @@ class MLResult:
     uncertain: bool                 # confidence < tau  ->  "Uncertain" flag
     top_real_terms: list[tuple[str, float]] = field(default_factory=list)
     top_fake_terms: list[tuple[str, float]] = field(default_factory=list)
+    assessable: bool = True         # False for short / question-shaped input
 
     @property
     def display_label(self) -> str:
+        if not self.assessable:
+            return "Not assessed"
         return "Uncertain" if self.uncertain else self.label
 
 
