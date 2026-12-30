@@ -4,39 +4,72 @@ Dual-engine credibility checker: an **NLP writing-style classifier** (TF-IDF + L
 combined with **real-time web evidence retrieval**, claim-vs-snippet cross-matching, a
 **confidence-thresholded "Uncertain" verdict**, and a **Streamlit** dashboard with **SQLite** history.
 
-## Quick start
+
+### 1. Download the project
 
 ```bash
-python -m venv .venv
-source .venv/bin/activate            # Windows: .venv\Scripts\activate
-pip install -r requirements.txt
-
-# Web search key (free account at serper.dev): put SERPER_API_KEY=... in a .env file
-
-# Optional but recommended: tell Wikipedia who you are (their API policy asks for contact details)
-export FND_CONTACT="you@example.com"     # Windows PowerShell: $env:FND_CONTACT="you@example.com"
-
-streamlit run app.py
+git clone https://github.com/zoroo-ctrl/fake_news_detection
+cd fake_news_detection
 ```
 
-The first launch trains a small built-in **bootstrap** model automatically (a couple of seconds).
-Web search needs an internet connection.
-
-## Train on a real dataset (needed for the >85 % accuracy target)
-
-The bundled model only learns "neutral wire style vs. sensational style" from ~900 synthetic
-sentences, so its reported accuracy (~99 %) is **not meaningful**. Download a benchmark such as the
-ISOT *Fake and Real News* dataset (`Fake.csv`, `True.csv`) into `data/` and run:
+### 2. Create and activate a virtual environment
 
 ```bash
-python train_model.py --fake data/Fake.csv --real data/True.csv
-# or any CSV with text + label columns
+python3 -m venv .venv
+source .venv/bin/activate            # Windows: .venv\Scripts\activate
+```
+
+`(.venv)` appears at the start of the terminal line. Run the `source` command again in every new terminal.
+
+### 3. Install the requirements
+
+```bash
+pip install torch --index-url https://download.pytorch.org/whl/cpu   # CPU build, much smaller
+pip install -r requirements.txt
+```
+
+### 4. Add your search API key
+
+1. Create a free account at https://serper.dev and copy your API key.
+2. Run `nano .env` in the project folder.
+3. Add this line, with no spaces or quotes:
+
+   ```
+   SERPER_API_KEY=your_key_here
+   ```
+4. Save and exit: `Ctrl+X`, then `Y`, then `Enter`.
+
+`.env` is ignored by Git. Never share or commit your key. Without a key, search falls back to DuckDuckGo.
+
+### 5. Train on real data (optional, recommended)
+
+1. download the **ISOT Fake News Dataset**.
+2. Extract the download and put `Fake.csv` and `True.csv` in the project's `data/` folder.
+3. Train the model:
+
+   ```bash
+   python train_model.py --fake data/Fake.csv --real data/True.csv
+   ```
+
+This prints accuracy, precision, recall and a confusion matrix, and saves `models/style_classifier.joblib`,
+which the app then uses. Wire-service datelines like `(Reuters) -` are removed because they give away the label.
+Any CSV with text and label columns also works:
+
+```bash
 python train_model.py --csv data/news.csv --text-col text --label-col label
 ```
 
-This saves `models/style_classifier.joblib`, prints precision/recall/F1 and a confusion matrix, and
-the app uses it automatically. (Delete the file to return to the bootstrap model.)
-Wire-service datelines like `(Reuters) -` are stripped because they leak the label in ISOT.
+If you skip this step, the app trains a small built-in model on about 900 made-up sentences. Its accuracy
+figure is not meaningful.
+
+### 6. Run the app
+
+```bash
+streamlit run app.py
+```
+
+The first analysis downloads the NLI model (`MoritzLaurer/DeBERTa-v3-base-mnli-fever-anli`) from Hugging Face,
+which can take several minutes. If it cannot load, the app shows a warning and uses word matching instead.
 
 ## How each feature in the project document is implemented
 
@@ -47,9 +80,9 @@ Wire-service datelines like `(Reuters) -` are stripped because they leak the lab
 | TF-IDF + Logistic Regression stylistic classifier | `fakenews/classifier.py` → `StyleClassifier` |
 | Confidence threshold τ = 0.65 → **"Uncertain"** | `classifier.py` (`MLResult.uncertain`), τ slider in sidebar |
 | Assertion (claim) isolation | `fakenews/claims.py` → `extract_claims` |
-| Web search integration (HTTPS to search APIs) | `fakenews/retrieval.py` → Wikipedia API + DuckDuckGo web/news + fact-check query |
+| Web search integration (HTTPS to search APIs) | `fakenews/retrieval.py` → Wikipedia + Serper.dev (Google), DuckDuckGo as fallback |
 | Snippet parsing / scraping of top results | `retrieval.py` → `extract_relevant_passage` (BeautifulSoup) |
-| Contextual cross-matching of claim vs. snippets | `fakenews/verdict.py` → `assess_evidence` |
+| Contextual cross-matching of claim vs. snippets | `verdict.py` → `assess_evidence`, `fakenews/nli.py` (NLI model) |
 | **Verified Real / Verified Fake / Uncertain** rules | `verdict.py` → `decide_claim`, `aggregate_verdicts` |
 | Explainability: evidence snippets + source links | "Evidence drawer" per claim, top style terms, plain-language reasons |
 | Visual verdict badges, probability gauge, expandable evidence drawers | `app.py` |
@@ -94,7 +127,8 @@ fakenews/
   seed_data.py          built-in bootstrap dataset
   classifier.py         TF-IDF + Logistic Regression + tau
   claims.py             claim isolation + query building
-  retrieval.py          Wikipedia / DuckDuckGo / page snippet parsing
+  retrieval.py          Wikipedia / Serper / DuckDuckGo / page snippet parsing
+  nli.py                supports / contradicts check with an NLI model
   verdict.py            cross-matching + verdict engine
   database.py           SQLite (ERD schema)
   pipeline.py           end-to-end orchestration
@@ -105,7 +139,7 @@ tests/                  offline pytest suite
 
 * English plain text only; no image / audio / video analysis.
 * Needs internet; very recent or local stories usually come back **Uncertain**.
-* Claim isolation and contradiction detection are transparent heuristics (no spaCy / NLI model), so subtle
-  contradictions can be missed and sarcasm/satire are hard. A natural upgrade path is swapping
-  `assess_evidence` for a Natural Language Inference model (e.g. a MNLI-fine-tuned transformer).
+* Claim isolation uses simple rules (no spaCy), and sarcasm and satire are hard.
+* The NLI model can sometimes misjudge whether a source supports a claim, especially when the wording is very
+  similar but the meaning differs. Check the sources in the evidence drawer.
 * Advisory tool only - not an authoritative fact-checking body.
