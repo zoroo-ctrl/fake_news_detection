@@ -186,7 +186,22 @@ def _contradiction_signals(claim_text: str, cand_text: str, coverage: float, rel
 
 
 # ------------------------------------------------------------------ step 1: evidence assessment
-def assess_evidence(claim_text: str, ev: Evidence, settings: Settings) -> EvidenceAssessment:
+def _assess_with_nli(claim_text: str, ev: Evidence, sentences: list[str], relevance: float, nli,
+                     settings: Settings) -> EvidenceAssessment:
+    results = list(zip(sentences, nli.predict(sentences, claim_text)))
+    pro, p_pro = max(((s, r["entailment"]) for s, r in results), key=lambda x: x[1])
+    con, p_con = max(((s, r["contradiction"]) for s, r in results), key=lambda x: x[1])
+    if p_con >= settings.nli_min and p_con >= p_pro:
+        return EvidenceAssessment(ev, p_con, STANCE_CONTRADICTS, strength=1.0, matched_text=con,
+                                  note=f"NLI: “{con[:160]}” contradicts the claim ({p_con:.0%})")
+    if p_pro >= settings.nli_min:
+        return EvidenceAssessment(ev, p_pro, STANCE_SUPPORTS, matched_text=pro,
+                                  note=f"NLI: “{pro[:160]}” supports the claim ({p_pro:.0%})")
+    return EvidenceAssessment(ev, relevance, STANCE_RELATED, matched_text=pro,
+                              note="NLI: related, but neither supports nor contradicts the claim")
+
+
+def assess_evidence(claim_text: str, ev: Evidence, settings: Settings, nli=None) -> EvidenceAssessment:
     """Compare one evidence snippet with the claim."""
     sentences = split_sentences(ev.snippet) or ([ev.snippet] if ev.snippet else [])
     candidates: list[str] = []
@@ -219,6 +234,9 @@ def assess_evidence(claim_text: str, ev: Evidence, settings: Settings) -> Eviden
     if best_rel < settings.min_relevance:
         return EvidenceAssessment(ev, best_rel, STANCE_IRRELEVANT, matched_text=candidates[best_i],
                                   note="little overlap with the claim")
+    if nli is not None:        # meaning-based check replaces the word-matching rules below
+        relevant = [c for c, (rel, _) in zip(candidates, scores) if rel >= settings.min_relevance]
+        return _assess_with_nli(claim_text, ev, relevant, best_rel, nli, settings)
     if best_contra:
         strength, why, i = best_contra
         return EvidenceAssessment(ev, scores[i][0], STANCE_CONTRADICTS, strength=strength,

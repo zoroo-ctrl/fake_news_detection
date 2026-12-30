@@ -250,3 +250,24 @@ def test_limited_uncontradicted_support(clf, urls, expected):
     r = run(REAL_TEXT, clf, [ev("Report", u, "Unemployment fell to 4.2 percent in the last quarter, the ministry said.")
                              for u in urls])
     assert r.overall_verdict == expected, (r.claims[0].support_score, r.claims[0].reason)
+
+
+# ----------------------------------------------------------------------------- NLI (model replaced by a stub)
+class StubNLI:
+    def predict(self, premises, claim):
+        def one(p):
+            label = ("contradiction" if "Islamabad is the capital" in p
+                     else "neutral" if "Punjab" in p else "entailment")
+            return {k: 0.96 if k == label else 0.02 for k in ("entailment", "neutral", "contradiction")}
+        return [one(p) for p in premises]
+
+
+@pytest.mark.parametrize("snippet, expected", [
+    ("Islamabad is the capital of Pakistan.", VERDICT_FAKE),
+    ("Lahore is the capital of Punjab, Pakistan.", VERDICT_UNCERTAIN),
+])
+def test_nli_overrides_word_matching(clf, snippet, expected):
+    evid = [ev("Report", f"https://{d}/a", snippet) for d in ("www.bbc.com", "www.britannica.com")]
+    r = analyze("lahore is capital of pakistan", clf, Settings(), retriever=fake_retriever(evid),
+                db_path=None, nli=StubNLI())
+    assert r.overall_verdict == expected

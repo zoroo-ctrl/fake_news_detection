@@ -20,6 +20,7 @@ from fakenews.classifier import MLResult, load_or_train
 from fakenews.config import (DB_PATH, MODEL_PATH, STANCE_CONTRADICTS, STANCE_IRRELEVANT, STANCE_RELATED,
                              STANCE_SUPPORTS, VERDICT_FAKE, VERDICT_REAL, VERDICT_SUPPORTED_LOW, VERDICT_SUPPORTED_MODERATE,
                              VERDICT_UNCERTAIN, Settings)
+from fakenews.nli import NLIModel
 from fakenews.pipeline import AnalysisResult, analyze
 from fakenews.preprocessing import InputValidationError
 
@@ -95,6 +96,11 @@ def safe_link(url: str, text: str) -> str:
 @st.cache_resource(show_spinner="Loading the stylistic model…")
 def get_classifier():
     return load_or_train()
+
+
+@st.cache_resource(show_spinner="Loading the NLI model (the first run downloads it)…")
+def get_nli():
+    return NLIModel()
 
 
 def gauge(ml: MLResult) -> go.Figure:
@@ -260,8 +266,14 @@ with tab_analyze:
     if run_clicked:
         try:
             with st.status("Analyzing…", expanded=True) as status:
+                try:
+                    nli, nli_error = get_nli(), None
+                except Exception as exc:  # not installed, or the download failed
+                    nli, nli_error = None, f"{type(exc).__name__}: {str(exc)[:200]}"
                 result = analyze(st.session_state["input_text"], clf, settings, username=username,
-                                 progress=lambda msg: st.write(msg))
+                                 progress=lambda msg: st.write(msg), nli=nli)
+                if nli_error:
+                    result.warnings.append(f"NLI model unavailable, using word matching instead ({nli_error})")
                 status.update(label="Analysis complete", state="complete", expanded=False)
             st.session_state["result"] = result
         except InputValidationError as exc:

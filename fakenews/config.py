@@ -46,5 +46,6 @@ class Settings:
     min_style_words: int = 8         # shorter inputs are too small to judge writing style
     clear_relevance: float = 0.65    # match needed for a source to count as "clearly" supporting
     credible_min: float = 0.75       # source weight that counts as credible on its own
+    nli_min: float = 0.70            # NLI probability needed to call a source supporting / contradicting
     support_min: float = 0.80        # weighted support needed for a supported claim
     contradict_min: float = 0.40     # weighted contradiction needed for Verified Fake

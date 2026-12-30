@@ -34,7 +34,7 @@ class AnalysisResult:
 
 def analyze(text: str, classifier: StyleClassifier, settings: Settings | None = None,
             retriever: Retriever = retrieve_evidence, username: str = "guest",
-            db_path: Path | str | None = DB_PATH, progress: Callable[[str], None] | None = None) -> AnalysisResult:
+            db_path: Path | str | None = DB_PATH, progress: Callable[[str], None] | None = None, nli=None) -> AnalysisResult:
     """Run the full dual-engine analysis. Raises InputValidationError for unusable input."""
     settings = settings or Settings()
     say = progress or (lambda _msg: None)
@@ -59,7 +59,7 @@ def analyze(text: str, classifier: StyleClassifier, settings: Settings | None = 
             if w not in warnings:
                 warnings.append(w)
         say(f"Comparing claim {i}/{len(claims)} with the evidence…")
-        assessments = [assess_evidence(claim.text, ev, settings) for ev in retrieval.evidence]
+        assessments = [assess_evidence(claim.text, ev, settings, nli) for ev in retrieval.evidence]
         # most informative first: contradictions, then supports, then by relevance
         order = {"Contradicts": 0, "Supports": 1, "Related": 2, "Not relevant": 3}
         assessments.sort(key=lambda a: (order.get(a.stance, 9), -a.weight))
