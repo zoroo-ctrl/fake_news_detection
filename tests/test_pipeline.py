@@ -238,3 +238,15 @@ def test_fake_style_does_not_veto_strong_evidence(clf):
     fake_style = MLResult(label="Fake", p_real=0.01, confidence=0.99, tau=0.65, uncertain=False)
     assert decide_claim(claim, found, fake_style, Settings()).verdict == VERDICT_REAL
     assert decide_claim(claim, found, fake_style, Settings(strict_mode=True)).verdict == VERDICT_UNCERTAIN
+
+
+# ----------------------------------------------------------------------------- limited evidence
+@pytest.mark.parametrize("urls, expected", [
+    (["https://www.reuters.com/a"], "Supported (Moderate Confidence)"),
+    (["https://blog-one.example/a", "https://blog-two.example/b"], "Supported (Low Confidence)"),
+    (["https://blog-one.example/a"], VERDICT_UNCERTAIN),
+])
+def test_limited_uncontradicted_support(clf, urls, expected):
+    r = run(REAL_TEXT, clf, [ev("Report", u, "Unemployment fell to 4.2 percent in the last quarter, the ministry said.")
+                             for u in urls])
+    assert r.overall_verdict == expected, (r.claims[0].support_score, r.claims[0].reason)

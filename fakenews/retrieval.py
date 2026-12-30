@@ -3,7 +3,8 @@
 Providers
 ---------
 * Wikipedia (public REST API, no key required)
-* DuckDuckGo web + news search (through the ``ddgs`` package, no key required)
+* Serper.dev Google search (primary web search, needs SERPER_API_KEY)
+* DuckDuckGo web + news search (``ddgs``, no key): fallback only
 * Optional deep parsing: the result page is downloaded over HTTPS and the paragraph that best
   matches the claim is extracted with BeautifulSoup.
 
@@ -13,8 +14,10 @@ the app - it only produces a warning and the verdict engine falls back to "Uncer
 from __future__ import annotations
 
 import html
+import logging
 import os
 import re
+import time
 from dataclasses import dataclass, field
 from typing import Iterable, Protocol
 from urllib.parse import urlparse
@@ -31,6 +34,9 @@ USER_AGENT = (
     f"FakeNewsDetector/1.0 (university student project; {os.getenv('FND_CONTACT', 'contact not set')}) "
     "python-requests"
 )
+log = logging.getLogger(__name__)
+SERPER_URL = "https://google.serper.dev/search"
+RETRY_DELAYS = (1, 2)            # seconds; so at most 3 attempts
 MAX_PAGE_BYTES = 1_500_000
 SNIPPET_MAX_CHARS = 600
 
@@ -194,6 +200,40 @@ class DuckDuckGoProvider:
         return out
 
 
+class SerperProvider:
+    """Google results through serper.dev (needs SERPER_API_KEY)."""
+
+    name = "Serper"
+
+    def __init__(self, api_key: str):
+        self.api_key = api_key
+
+    def search(self, query: str, n: int, timeout: int) -> list[Evidence]:
+        resp = requests.post(SERPER_URL, json={"q": query, "num": n}, timeout=timeout,
+                             headers={"X-API-KEY": self.api_key, "Content-Type": "application/json"})
+        resp.raise_for_status()
+        out = []
+        for r in resp.json().get("organic", []):
+            ev = _make(r.get("title", ""), r.get("link", ""), r.get("snippet", ""), self.name)
+            if ev:
+                out.append(ev)
+        return out[:n]
+
+
+def search_with_retry(provider: SearchProvider, query: str, n: int, timeout: int) -> list[Evidence]:
+    """Retry rate limits, server errors and network errors with backoff. A bad key fails at once."""
+    for delay in (*RETRY_DELAYS, None):
+        try:
+            return provider.search(query, n, timeout)
+        except Exception as exc:
+            status = getattr(getattr(exc, "response", None), "status_code", None)
+            permanent = isinstance(exc, ImportError) or (status is not None and 400 <= status < 500 and status != 429)
+            log.warning("%s search error: %s: %s", provider.name, type(exc).__name__, exc)
+            if delay is None or permanent:
+                raise
+            time.sleep(delay)
+
+
 # ------------------------------------------------------------------ snippet parsing (deep mode)
 def extract_relevant_passage(url: str, claim_text: str, timeout: int = 8, max_chars: int = SNIPPET_MAX_CHARS) -> str:
     """Download *url* and return the paragraph(s) that best overlap with the claim ('' on failure)."""
@@ -233,14 +273,9 @@ def extract_relevant_passage(url: str, claim_text: str, timeout: int = 8, max_ch
 
 
 # ------------------------------------------------------------------ orchestration
-def default_providers() -> list[SearchProvider]:
-    return [WikipediaProvider(), DuckDuckGoProvider()]
-
-
 def retrieve_evidence(claim: Claim, settings: Settings,
                       providers: Iterable[SearchProvider] | None = None) -> RetrievalResult:
-    """Search the web for evidence about *claim* and return cleaned snippets."""
-    providers = list(providers) if providers is not None else default_providers()
+    """Search the web for evidence. Default: Wikipedia + Serper, with DuckDuckGo only as the fallback."""
     result = RetrievalResult()
     queries = [claim.query, f"{claim.query} fact check"]
     result.queries = queries
@@ -248,20 +283,40 @@ def retrieve_evidence(claim: Claim, settings: Settings,
     seen: set[str] = set()
     collected: list[Evidence] = []
 
-    for provider in providers:
-        # the fact-check flavoured query is only useful for general web search engines
-        prov_queries = queries if provider.name.startswith("DuckDuckGo") else queries[:1]
-        for q in prov_queries:
-            try:
-                for ev in provider.search(q, n, settings.request_timeout):
-                    key = ev.url.split("#")[0].rstrip("/")
-                    if key not in seen:
-                        seen.add(key)
-                        collected.append(ev)
-            except Exception as exc:  # network error, rate limit, library missing...
-                msg = f"{provider.name} search failed ({type(exc).__name__}: {str(exc)[:120]})"
-                if msg not in result.warnings:
-                    result.warnings.append(msg)
+    def warn(msg: str) -> None:
+        if msg not in result.warnings:
+            log.warning(msg)
+            result.warnings.append(msg)
+
+    def run(provider: SearchProvider, q: str) -> bool:
+        try:
+            found = search_with_retry(provider, q, n, settings.request_timeout)
+        except Exception as exc:  # network error, rate limit, bad key, library missing...
+            warn(f"{provider.name} search failed ({type(exc).__name__}: {str(exc)[:120]})")
+            return False
+        for ev in found:
+            key = ev.url.split("#")[0].rstrip("/")
+            if key not in seen:
+                seen.add(key)
+                collected.append(ev)
+        return True
+
+    if providers is not None:
+        for provider in providers:
+            for q in queries:
+                run(provider, q)
+    else:
+        run(WikipediaProvider(), queries[0])
+        api_key = os.getenv("SERPER_API_KEY", "").strip()
+        serper_ok = False
+        if api_key:
+            serper = SerperProvider(api_key)
+            serper_ok = all(run(serper, q) for q in queries)   # stops at the first failure
+        if not serper_ok:
+            warn("Using DuckDuckGo as fallback because " +
+                 ("Serper failed." if api_key else "SERPER_API_KEY is not set."))
+            for q in queries:
+                run(DuckDuckGoProvider(), q)
 
     # most credible sources first (stable sort keeps provider relevance ordering inside a bucket)
     collected.sort(key=lambda e: -e.credibility)
@@ -281,6 +336,6 @@ def retrieve_evidence(claim: Claim, settings: Settings,
 
 
 __all__ = [
-    "Evidence", "RetrievalResult", "SearchProvider", "WikipediaProvider", "DuckDuckGoProvider",
+    "Evidence", "RetrievalResult", "SearchProvider", "WikipediaProvider", "SerperProvider", "DuckDuckGoProvider",
     "retrieve_evidence", "credibility_of", "domain_of", "is_fact_checker", "split_sentences",
 ]

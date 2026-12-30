@@ -11,6 +11,8 @@ python -m venv .venv
 source .venv/bin/activate            # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
 
+# Web search key (free account at serper.dev): put SERPER_API_KEY=... in a .env file
+
 # Optional but recommended: tell Wikipedia who you are (their API policy asks for contact details)
 export FND_CONTACT="you@example.com"     # Windows PowerShell: $env:FND_CONTACT="you@example.com"
 
@@ -57,6 +59,7 @@ Wire-service datelines like `(Reuters) -` are stripped because they leak the lab
 ### Verdict rules (Section 6.3)
 
 * Evidence clearly **supports** the claim → **Verified Real**
+* Clear but limited support, no contradiction → **Supported (Low / Moderate Confidence)**
 * Evidence **contradicts** the claim → **Verified Fake**
 * Evidence missing, weak or conflicting → **Uncertain**
 * Overall verdict over several claims: any Fake → Fake; all Real → Real; otherwise Uncertain.

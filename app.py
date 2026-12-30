@@ -6,27 +6,39 @@ from __future__ import annotations
 
 import html
 import json
+import os
 from pathlib import Path
 from urllib.parse import urlparse
 
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
+from dotenv import load_dotenv
 
 from fakenews import database
 from fakenews.classifier import MLResult, load_or_train
 from fakenews.config import (DB_PATH, MODEL_PATH, STANCE_CONTRADICTS, STANCE_IRRELEVANT, STANCE_RELATED,
-                             STANCE_SUPPORTS, VERDICT_FAKE, VERDICT_REAL, VERDICT_UNCERTAIN, Settings)
+                             STANCE_SUPPORTS, VERDICT_FAKE, VERDICT_REAL, VERDICT_SUPPORTED_LOW, VERDICT_SUPPORTED_MODERATE,
+                             VERDICT_UNCERTAIN, Settings)
 from fakenews.pipeline import AnalysisResult, analyze
 from fakenews.preprocessing import InputValidationError
 
 st.set_page_config(page_title="Fake News Detector", page_icon="🔍", layout="wide")
+
+load_dotenv()                                            # reads .env
+try:                                                     # .streamlit/secrets.toml or Cloud secrets
+    if "SERPER_API_KEY" in st.secrets:
+        os.environ["SERPER_API_KEY"] = str(st.secrets["SERPER_API_KEY"])
+except Exception:                                        # no secrets file
+    pass
 
 # ----------------------------------------------------------------------------- styling helpers
 VERDICT_STYLE = {
     VERDICT_REAL: ("#14532d", "#bbf7d0", "✅"),
     VERDICT_FAKE: ("#7f1d1d", "#fecaca", "❌"),
     VERDICT_UNCERTAIN: ("#78350f", "#fde68a", "❓"),
+    VERDICT_SUPPORTED_MODERATE: ("#14532d", "#dcfce7", "☑️"),
+    VERDICT_SUPPORTED_LOW: ("#365314", "#ecfccb", "☑️"),
 }
 STANCE_STYLE = {
     STANCE_SUPPORTS: ("#14532d", "#bbf7d0"),
@@ -143,7 +155,7 @@ def render_result(res: AnalysisResult) -> None:
     for w in res.warnings:
         st.warning(w, icon="⚠️")
     if res.ml.assessable and not res.ml.uncertain and res.ml.label == "Fake":
-        support_note = ", but web evidence supports this claim" if res.overall_verdict == VERDICT_REAL else ""
+        support_note = ", but web evidence supports this claim" if res.overall_verdict in (VERDICT_REAL, VERDICT_SUPPORTED_MODERATE, VERDICT_SUPPORTED_LOW) else ""
         st.warning(f"Note: phrasing resembles clickbait or informal style{support_note}.", icon="✍️")
 
     left, right = st.columns([1, 1])
@@ -310,7 +322,7 @@ with tab_about:
 2. **Stylistic classification** – TF-IDF features + Logistic Regression give a probability that the *writing style* is credible.
    If confidence is below **τ** the branch reports **Uncertain** instead of forcing Real/Fake.
 3. **Claim isolation** – the core subject-predicate factual assertions are extracted from the text.
-4. **Web evidence retrieval** – each claim is sent as a query to Wikipedia and DuckDuckGo (web + news + a fact-check query); result pages can be parsed for the most relevant paragraph.
+4. **Web evidence retrieval** – each claim is sent as a query to Wikipedia and Google via Serper (plus a fact-check query), with DuckDuckGo as fallback; result pages can be parsed for the most relevant paragraph.
 5. **Evidence-assisted verdict** – each snippet is cross-matched with the claim (TF-IDF cosine + key-term coverage, plus contradiction cues: debunking language, negation, opposite wording, mismatched figures), then:
    - evidence clearly supports the claim → **Verified Real** (Strict mode also needs a confident style score)
    - evidence contradicts the claim → **Verified Fake**

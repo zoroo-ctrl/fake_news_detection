@@ -14,6 +14,8 @@ DB_PATH = DATA_DIR / "analysis_history.db"
 VERDICT_REAL = "Verified Real"
 VERDICT_FAKE = "Verified Fake"
 VERDICT_UNCERTAIN = "Uncertain"
+VERDICT_SUPPORTED_MODERATE = "Supported (Moderate Confidence)"
+VERDICT_SUPPORTED_LOW = "Supported (Low Confidence)"
 
 # Evidence stances
 STANCE_SUPPORTS = "Supports"
@@ -42,5 +44,7 @@ class Settings:
     # Verdict engine
     strict_mode: bool = False        # False = evidence-first; True = Verified Real also needs the style score
     min_style_words: int = 8         # shorter inputs are too small to judge writing style
+    clear_relevance: float = 0.65    # match needed for a source to count as "clearly" supporting
+    credible_min: float = 0.75       # source weight that counts as credible on its own
     support_min: float = 0.80        # weighted support needed for a supported claim
     contradict_min: float = 0.40     # weighted contradiction needed for Verified Fake

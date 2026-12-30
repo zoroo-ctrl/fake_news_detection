@@ -21,7 +21,7 @@ from sklearn.metrics.pairwise import cosine_similarity
 from .claims import Claim, split_sentences
 from .classifier import MLResult
 from .config import (STANCE_CONTRADICTS, STANCE_IRRELEVANT, STANCE_RELATED, STANCE_SUPPORTS, VERDICT_FAKE,
-                     VERDICT_REAL, VERDICT_UNCERTAIN, Settings)
+                     VERDICT_REAL, VERDICT_SUPPORTED_LOW, VERDICT_SUPPORTED_MODERATE, VERDICT_UNCERTAIN, Settings)
 from .preprocessing import keywords, stem
 from .retrieval import Evidence
 
@@ -251,7 +251,13 @@ def decide_claim(claim: Claim, assessments: list[EvidenceAssessment], ml: MLResu
     if retrieval_failed and not assessments:
         return done(VERDICT_UNCERTAIN, "The web search could not be completed, so this claim could not be "
                                        "checked against any evidence." + caution)
-    if not assessments or total < 0.30:
+    clear = [a for a in assessments
+             if a.stance == STANCE_SUPPORTS and a.relevance >= settings.clear_relevance]
+    credible = any(a.evidence.credibility >= settings.credible_min for a in clear)
+    corroborated = len({a.evidence.domain for a in clear}) >= 2
+    limited = contradict == 0 and (credible or corroborated)
+
+    if not assessments or (total < 0.30 and not limited):
         return done(VERDICT_UNCERTAIN, "No relevant web evidence was found for this claim (it may be very "
                                        "recent, very local, or phrased in an unusual way)." + caution)
 
@@ -271,6 +277,14 @@ def decide_claim(claim: Claim, assessments: list[EvidenceAssessment], ml: MLResu
         why = "was not confident" if ml.uncertain else "looks fake"
         return done(VERDICT_UNCERTAIN,
                     f"{found}, but Strict mode is on and the writing-style model {why}, so it is left Uncertain.")
+
+    # Less than full support, but clear and uncontradicted -> Supported with a confidence level
+    if limited:
+        level = VERDICT_SUPPORTED_MODERATE if credible else VERDICT_SUPPORTED_LOW
+        found = f"{len(clear)} source(s) clearly support the claim and none contradicts it, but the evidence is limited"
+        if not settings.strict_mode or not ml.assessable or (not ml.uncertain and ml.label == "Real"):
+            return done(level, found + "." + caution)
+        return done(VERDICT_UNCERTAIN, found + ". Strict mode also needs a confident Real style score.")
 
     if support > 0 and contradict > 0:
         return done(VERDICT_UNCERTAIN,
@@ -293,6 +307,10 @@ def aggregate_verdicts(claims: list[ClaimVerdict]) -> tuple[str, str]:
         return VERDICT_FAKE, f"{len(fake)} of {n} extracted claim(s) are contradicted by web evidence."
     if len(real) == n:
         return VERDICT_REAL, f"All {n} extracted claim(s) are supported by web evidence."
+    partial = [c.verdict for c in claims if c.verdict in (VERDICT_SUPPORTED_MODERATE, VERDICT_SUPPORTED_LOW)]
+    if len(real) + len(partial) == n:          # the weakest claim sets the level
+        level = VERDICT_SUPPORTED_LOW if VERDICT_SUPPORTED_LOW in partial else VERDICT_SUPPORTED_MODERATE
+        return level, f"All {n} extracted claim(s) are supported, at least one by limited evidence."
     return (VERDICT_UNCERTAIN,
             f"{len(real)} of {n} extracted claim(s) could be verified; the rest are unresolved "
             f"(missing, conflicting or low-confidence evidence).")

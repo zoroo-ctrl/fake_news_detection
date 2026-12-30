@@ -6,3 +6,7 @@ data/*.db
 data/*.csv
 models/*.joblib
 models/metrics.json
+.agents/
+.claude/
+.env
+.streamlit/secrets.toml

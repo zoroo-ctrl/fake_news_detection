@@ -79,7 +79,9 @@ def test_deep_parse_failure_returns_empty():
     assert extract_relevant_passage("ftp://example.com/a", CLAIM.text) == ""
 
 
-def test_retrieve_evidence_dedupes_sorts_and_reports_failures():
+def test_retrieve_evidence_dedupes_sorts_and_reports_failures(monkeypatch):
+    monkeypatch.delenv("SERPER_API_KEY", raising=False)
+    monkeypatch.setattr("fakenews.retrieval.time.sleep", lambda s: None)
     ddgs = MagicMock()
     ddgs.text.return_value = [
         {"title": "Blog", "href": "https://random-blog.example/x", "body": "blog body"},
@@ -94,9 +96,34 @@ def test_retrieve_evidence_dedupes_sorts_and_reports_failures():
     assert len(urls) == len(set(urls))                    # de-duplicated across providers / queries
     assert res.evidence[0].domain == "snopes.com"         # most credible source first
     assert len(res.queries) == 2 and "fact check" in res.queries[1]
-    assert not res.warnings
+    assert len(res.warnings) == 1 and "SERPER_API_KEY is not set" in res.warnings[0]
 
     with patch("fakenews.retrieval.requests.get", side_effect=ConnectionError("offline")), \
          patch.object(DuckDuckGoProvider, "_client", side_effect=RuntimeError("blocked")):
         bad = retrieve_evidence(CLAIM, Settings(deep_parse=False))
-    assert bad.evidence == [] and len(bad.warnings) == 2   # never raises, only warns
+    assert bad.evidence == [] and len(bad.warnings) == 3   # never raises, only warns
+
+
+def test_serper_is_primary_and_ddg_is_not_called(monkeypatch):
+    monkeypatch.setenv("SERPER_API_KEY", "test-key")
+    reply = {"organic": [{"title": "T", "link": "https://www.bbc.com/a", "snippet": "S"}]}
+    with patch("fakenews.retrieval.requests.get", return_value=fake_response(json_data=WIKI_JSON)), \
+         patch("fakenews.retrieval.requests.post", return_value=fake_response(json_data=reply)), \
+         patch.object(DuckDuckGoProvider, "_client") as ddg:
+        res = retrieve_evidence(CLAIM, Settings(deep_parse=False))
+    ddg.assert_not_called()
+    assert not res.warnings and any(e.provider == "Serper" for e in res.evidence)
+
+
+def test_serper_failure_retries_then_falls_back(monkeypatch):
+    monkeypatch.setenv("SERPER_API_KEY", "test-key")
+    monkeypatch.setattr("fakenews.retrieval.time.sleep", lambda s: None)
+    ddgs = MagicMock()
+    ddgs.text.return_value = [{"title": "D", "href": "https://www.bbc.com/d", "body": "b"}]
+    ddgs.news.return_value = []
+    with patch("fakenews.retrieval.requests.get", return_value=fake_response(json_data=WIKI_JSON)), \
+         patch("fakenews.retrieval.requests.post", side_effect=ConnectionError("down")) as post, \
+         patch.object(DuckDuckGoProvider, "_client", return_value=lambda **kw: ddgs):
+        res = retrieve_evidence(CLAIM, Settings(deep_parse=False))
+    assert post.call_count == 3
+    assert "Serper search failed" in res.warnings[0] and any(e.provider == "DuckDuckGo" for e in res.evidence)
