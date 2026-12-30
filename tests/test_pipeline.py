@@ -14,7 +14,7 @@ from fakenews.claims import extract_claims
 from fakenews.config import Settings, VERDICT_FAKE, VERDICT_REAL, VERDICT_UNCERTAIN
 from fakenews.pipeline import analyze
 from fakenews.preprocessing import InputValidationError, normalize_text, validate_input
-from fakenews.verdict import decide_claim
+from fakenews.verdict import _wrong_role_owner, decide_claim
 from fakenews.retrieval import Evidence, RetrievalResult, credibility_of
 
 
@@ -271,3 +271,14 @@ def test_nli_overrides_word_matching(clf, snippet, expected):
     r = analyze("lahore is capital of pakistan", clf, Settings(), retriever=fake_retriever(evid),
                 db_path=None, nli=StubNLI())
     assert r.overall_verdict == expected
+
+
+@pytest.mark.parametrize("claim, source, wrong", [
+    ("lahore is capital of pakistan", "Lahore is the capital and largest city of Punjab, Pakistan.", True),
+    ("lahore is capital of pakistan", "It consists of the provincial capital of Lahore and nearby areas.", True),
+    ("islamabad is capital of pakistan", "Islamabad is the capital city of Pakistan.", False),
+    ("islamabad is capital of pakistan", "Islamabad is the capital of the Islamic Republic of Pakistan.", False),
+    ("islamabad is capital of pakistan", "Islamabad is Pakistan's capital.", False),
+])
+def test_role_owner_guard(claim, source, wrong):
+    assert _wrong_role_owner(claim, source) is wrong

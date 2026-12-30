@@ -56,6 +56,9 @@ _ANTONYM_GROUPS_RAW = [
 ANTONYM_GROUPS = [({stem(w) for w in a}, {stem(w) for w in b}) for a, b in _ANTONYM_GROUPS_RAW]
 
 _NUM_RE = re.compile(r"\d+(?:\.\d+)?")
+# "<role> of <place>": NLI can mistake "capital of Punjab, Pakistan" for "capital of Pakistan"
+_ROLE_OF_RE = re.compile(r"\b(capital|president|prime minister|chief minister)"
+                         r"(?:\s+(?:city|and\s+largest\s+city))?\s+of\s+(?:the\s+)?([^,.;:()]+)", re.I)
 
 
 # ------------------------------------------------------------------ data model
@@ -186,10 +189,21 @@ def _contradiction_signals(claim_text: str, cand_text: str, coverage: float, rel
 
 
 # ------------------------------------------------------------------ step 1: evidence assessment
+def _wrong_role_owner(claim_text: str, source: str) -> bool:
+    """True if the source gives the claimed role only for a different place or organisation."""
+    claimed = _ROLE_OF_RE.search(claim_text)
+    if not claimed:
+        return False
+    role, owner = claimed.group(1).lower(), claimed.group(2).split()[0].lower()
+    found = [o for r, o in _ROLE_OF_RE.findall(source) if r.lower() == role]
+    return bool(found) and not any(re.search(rf"\b{re.escape(owner)}\b", o, re.I) for o in found)
+
+
 def _assess_with_nli(claim_text: str, ev: Evidence, sentences: list[str], relevance: float, nli,
                      settings: Settings) -> EvidenceAssessment:
     results = list(zip(sentences, nli.predict(sentences, claim_text)))
-    pro, p_pro = max(((s, r["entailment"]) for s, r in results), key=lambda x: x[1])
+    pro, p_pro = max(((s, 0.0 if _wrong_role_owner(claim_text, s) else r["entailment"]) for s, r in results),
+                     key=lambda x: x[1])
     con, p_con = max(((s, r["contradiction"]) for s, r in results), key=lambda x: x[1])
     if p_con >= settings.nli_min and p_con >= p_pro:
         return EvidenceAssessment(ev, p_con, STANCE_CONTRADICTS, strength=1.0, matched_text=con,
