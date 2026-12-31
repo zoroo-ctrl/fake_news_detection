@@ -56,6 +56,7 @@ _ANTONYM_GROUPS_RAW = [
 ANTONYM_GROUPS = [({stem(w) for w in a}, {stem(w) for w in b}) for a, b in _ANTONYM_GROUPS_RAW]
 
 _NUM_RE = re.compile(r"\d+(?:\.\d+)?")
+_YEAR_RE = re.compile(r"\b(?:19|20)\d{2}\b")
 # "<role> of <place>": NLI can mistake "capital of Punjab, Pakistan" for "capital of Pakistan"
 _ROLE_OF_RE = re.compile(r"\b(capital|president|prime minister|chief minister)"
                          r"(?:\s+(?:city|and\s+largest\s+city))?\s+of\s+(?:the\s+)?([^,.;:()]+)", re.I)
@@ -199,12 +200,20 @@ def _wrong_role_owner(claim_text: str, source: str) -> bool:
     return bool(found) and not any(re.search(rf"\b{re.escape(owner)}\b", o, re.I) for o in found)
 
 
+def _other_event(claim_text: str, source: str) -> bool:
+    """True if the claim names a year and the source sentence does not mention it: a different
+    year's match or election cannot contradict the claim."""
+    years = set(_YEAR_RE.findall(claim_text))
+    return bool(years) and not (years & set(_YEAR_RE.findall(source)))
+
+
 def _assess_with_nli(claim_text: str, ev: Evidence, sentences: list[str], relevance: float, nli,
                      settings: Settings) -> EvidenceAssessment:
     results = list(zip(sentences, nli.predict(sentences, claim_text)))
     pro, p_pro = max(((s, 0.0 if _wrong_role_owner(claim_text, s) else r["entailment"]) for s, r in results),
                      key=lambda x: x[1])
-    con, p_con = max(((s, r["contradiction"]) for s, r in results), key=lambda x: x[1])
+    con, p_con = max(((s, 0.0 if _other_event(claim_text, s) else r["contradiction"]) for s, r in results),
+                     key=lambda x: x[1])
     if p_con >= settings.nli_min and p_con >= p_pro:
         return EvidenceAssessment(ev, p_con, STANCE_CONTRADICTS, strength=1.0, matched_text=con,
                                   note=f"NLI: “{con[:160]}” contradicts the claim ({p_con:.0%})")

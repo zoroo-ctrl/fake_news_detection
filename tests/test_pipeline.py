@@ -14,7 +14,7 @@ from fakenews.claims import extract_claims
 from fakenews.config import Settings, VERDICT_FAKE, VERDICT_REAL, VERDICT_UNCERTAIN
 from fakenews.pipeline import analyze
 from fakenews.preprocessing import InputValidationError, normalize_text, validate_input
-from fakenews.verdict import _wrong_role_owner, decide_claim
+from fakenews.verdict import _other_event, _wrong_role_owner, decide_claim
 from fakenews.retrieval import Evidence, RetrievalResult, credibility_of
 
 
@@ -282,3 +282,14 @@ def test_nli_overrides_word_matching(clf, snippet, expected):
 ])
 def test_role_owner_guard(claim, source, wrong):
     assert _wrong_role_owner(claim, source) is wrong
+
+
+@pytest.mark.parametrize("source, other", [
+    ("In 1986, Argentina won their second World Cup title.", True),
+    ("Italy won their first world title, defeating Spain in the final.", True),
+    ("Argentina beat Spain 1-0 to win the 2026 World Cup.", False),
+])
+def test_other_years_cannot_contradict(source, other):
+    claim = "Spain won the FIFA World Cup in July 2026 after defeating Argentina."
+    assert _other_event(claim, source) is other
+    assert _other_event("lahore is capital of pakistan", source) is False

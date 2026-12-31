@@ -51,7 +51,7 @@ def validate_input(text: str | None) -> str:
     words = re.findall(r"[A-Za-z']+", cleaned)
     if len(words) >= 10:
         function_word_ratio = sum(w.lower() in STOPWORDS for w in words) / len(words)
-        if function_word_ratio < 0.12:
+        if function_word_ratio < 0.08:
             raise InputValidationError(
                 "This does not look like English prose. Only English text is supported."
             )
