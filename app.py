@@ -290,6 +290,7 @@ with tab_history:
         st.info("No analyses saved yet. Run one in the Analyze tab.")
     else:
         view = hist.copy()
+        view.loc[view["ml_prediction_label"] == "Not assessed", "ml_confidence_score"] = None
         view["raw_input_text"] = view["raw_input_text"].str.slice(0, 90)
         st.dataframe(view, hide_index=True, width="stretch", column_config={
             "request_id": "ID", "created_at": "Time (UTC)", "username": "Session", "raw_input_text": "Input",
@@ -305,8 +306,9 @@ with tab_history:
                                file_name="analysis_history.csv", mime="text/csv", width="stretch")
         det = database.fetch_details(int(chosen))
         if det:
+            conf = "" if det["ml_prediction_label"] == "Not assessed" else f" ({det['ml_confidence_score']:.0%})"
             st.markdown(f"**Final verdict:** {verdict_chip(det['overall_verdict'] or VERDICT_UNCERTAIN)} &nbsp; "
-                        f"**Style model:** {esc(det['ml_prediction_label'])} ({det['ml_confidence_score']:.0%}) &nbsp; "
+                        f"**Style model:** {esc(det['ml_prediction_label'])}{conf} &nbsp; "
                         f"<span class='meta'>{esc(det['created_at'])} · {esc(det['username'])}</span>",
                         unsafe_allow_html=True)
             st.text_area("Original input", det["raw_input_text"], height=110, disabled=True)
